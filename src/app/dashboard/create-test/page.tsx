@@ -1,0 +1,403 @@
+// eslint-disable-next-line
+"use client";
+
+import { useState, useEffect } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Button } from "@/components/ui/button";
+import { Textarea } from "@/components/ui/textarea";
+import { Slider } from "@/components/ui/slider";
+import { Label } from "@/components/ui/label";
+import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { apiRequest } from "@/lib/api";
+import { Input } from "@/components/ui/input";
+import { loadStripe } from "@stripe/stripe-js";
+import { Elements } from "@stripe/react-stripe-js";
+import { CheckoutForm } from "@/app/components/StripePayment";
+import { useToast } from "@/hooks/use-toast";
+import { stripePromise } from "@/lib/stripe";
+
+interface Question {
+  id: number;
+  text: string;
+  options?: string[]; // Optional for Q&A type
+  correctAnswer: number | string; // Can be an index (MCQ) or a string (Q&A)
+}
+
+export interface SubscriptionPlan {
+  id: string;
+  _id: string;
+  name: string;
+  description: string;
+  price: number;
+  type: "individual" | "team";
+  pricePerMember?: number;
+}
+
+export default function TakeTest() {
+  const [step, setStep] = useState(1);
+  const [jobDescription, setJobDescription] = useState("");
+  const [questionCount, setQuestionCount] = useState(10);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generatedQuestions, setGeneratedQuestions] = useState<Question[]>([]);
+  const [title, setTitle] = useState("");
+  const [editingQuestion, setEditingQuestion] = useState<Question | null>(null);
+  const [isSubscribed, setIsSubscribed] = useState<boolean | null>(null);
+  const [subscriptionPlans, setSubscriptionPlans] = useState<
+    SubscriptionPlan[]
+  >([]);
+  const [teamSize, setTeamSize] = useState(1); // For team subscriptions
+  const [userId, setUserId] = useState<string | null>(null);
+  const [questionType, setQuestionType] = useState<"mcq" | "q&a">("mcq");
+  const [verticals, setVerticals] = useState<{ id: string; name: string }[]>(
+    []
+  );
+  const [selectedVertical, setSelectedVertical] = useState<string>("");
+  const { toast } = useToast();
+  const [role, setRole] = useState<string | null>(null);
+
+  useEffect(() => {
+    const storedUser = localStorage.getItem("user");
+    if (storedUser) {
+      const user = JSON.parse(storedUser);
+      setUserId(user.userId);
+      setRole(user.role);
+    } else {
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: "User not logged in!",
+      });
+    }
+  }, []);
+  useEffect(() => {
+    const fetchVerticals = async () => {
+      try {
+        const fetchedVerticals = await apiRequest<
+          { id: string; name: string }[]
+        >("/vertical");
+        setVerticals(fetchedVerticals);
+      } catch (error) {
+        console.error("Error fetching verticals:", error);
+        toast({
+          variant: "destructive",
+          title: "Error",
+          description: "Failed to fetch verticals. Please try again.",
+        });
+      }
+    };
+
+    fetchVerticals();
+  }, []);
+  useEffect(() => {
+    if (!userId || role === "admin") return;
+
+    const fetchSubscriptionData = async () => {
+      try {
+        const subscriptionStatus = await apiRequest<{ isSubscribed: boolean }>(
+          `/user/subscription-details/${userId}`
+        );
+        setIsSubscribed(subscriptionStatus.isSubscribed);
+
+        if (!subscriptionStatus.isSubscribed) {
+          const plans = await apiRequest<SubscriptionPlan[]>(
+            "/admin/subscription-plans"
+          );
+          setSubscriptionPlans(plans);
+        }
+      } catch (error) {
+        console.error("Error fetching subscription data:", error);
+      }
+    };
+
+    fetchSubscriptionData();
+  }, [userId, role]);
+
+  const handleGenerate = async () => {
+    setIsGenerating(true);
+    try {
+      const apiEndpoint =
+        questionType === "mcq" ? "/quiz/generate" : "/quiz/generate-qna";
+      const response: any = await apiRequest(apiEndpoint, {
+        method: "POST",
+
+        body: {
+          jobDescription,
+          numQuestions: questionCount,
+        },
+      });
+
+      if (questionType === "mcq") {
+        const adjustedQuestions = response.questions.map((question: any) => ({
+          ...question,
+          correctAnswer: question.correctAnswer - 1, // Convert to 0-based index
+          type: "mcq",
+        }));
+        setGeneratedQuestions(adjustedQuestions);
+      } else {
+        setGeneratedQuestions(
+          response.questions.map((question: Question) => ({
+            ...question,
+            type: "q&a",
+          }))
+        );
+      }
+
+      // setTitle(`Generated ${questionType === "mcq" ? "MCQ" : "Q&A"} Test for Job Role`);
+      setStep(2);
+    } catch (error) {
+      console.error("Error generating test:", error);
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: "Failed to generate test. Please try again.",
+      });
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleSaveTest = async () => {
+    try {
+      let data={
+          title,
+          jobArea: "Job Role",
+          vertical: selectedVertical,
+          questions: generatedQuestions,
+          jobDescription:jobDescription,
+          numQuestions:questionCount
+        }
+      await apiRequest("/quiz/save", {
+        method: "POST",
+        body: data,
+      });
+      toast({
+        title: "Success",
+        description: "Test saved successfully!",
+      });
+      setStep(1);
+      setGeneratedQuestions([]);
+      setJobDescription("");
+      setTitle("");
+    } catch (error) {
+      console.error("Error saving test:", error);
+      toast({
+        variant: "destructive",
+        title: "Error",
+        description: "Failed to save test. Please try again.",
+      });
+    }
+  };
+
+  if (isSubscribed === null && role !== "admin") {
+    return <div>Loading...</div>;
+  }
+
+  if (!isSubscribed && role !== "admin") {
+    return (
+      <div className="container mx-auto py-10">
+        <h1 className="text-3xl font-bold mb-6">Choose a Subscription Plan</h1>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          {subscriptionPlans.map((plan) => (
+            <Card key={plan.id}>
+              <CardHeader>
+                <CardTitle>{plan.name}</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <p>{plan.description}</p>
+                <p>Price: ${plan.price}</p>
+                {plan.type === "team" && (
+                  <>
+                    <p>Price Per Member: ${plan.pricePerMember}</p>
+                    <Label htmlFor="teamSize">Team Size</Label>
+                    <Input
+                      id="teamSize"
+                      type="number"
+                      value={teamSize}
+                      onChange={(e) => setTeamSize(parseInt(e.target.value))}
+                      className="mt-2"
+                    />
+                  </>
+                )}
+                <Elements stripe={stripePromise}>
+                  <CheckoutForm
+                    amount={
+                      plan.type === "team"
+                        ? plan.price + plan.pricePerMember! * teamSize
+                        : plan.price
+                    }
+                    userId={userId!}
+                    planId={plan._id}
+                    teamSize={plan.type === "team" ? teamSize : undefined}
+                  />
+                </Elements>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const handleDiscard = () => {
+    setStep(1);
+    setGeneratedQuestions([]);
+    setJobDescription("");
+    setTitle("");
+    setSelectedVertical("");
+    setQuestionCount(10);
+    setQuestionType("mcq");
+  };
+
+  const handleModify = () => {
+    setStep(1);
+    // Keep all the existing data intact - don't reset anything
+  };
+
+  return (
+    <div className="container max-w-3xl mx-auto py-10">
+      {step === 1 ? (
+        <div className="space-y-8">
+          <div className="space-y-4">
+            <h1 className="text-3xl font-bold text-center">Test Details</h1>
+            <Input
+              placeholder="Enter test title"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              className="w-full"
+            />
+            {/* Vertical Selection */}
+            <div className="space-y-2">
+              <select
+                id="vertical"
+                value={selectedVertical}
+                onChange={(e) => setSelectedVertical(e.target.value)}
+                className="w-full h-10 px-3 py-2 text-sm bg-background border border-input rounded-md focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2"
+              >
+                <option value="">Select a Vertical</option>
+                {verticals.map((vertical) => (
+                  <option key={vertical.id} value={vertical.name}>
+                    {vertical.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <Textarea
+              placeholder="Enter or paste job description here..."
+              className="min-h-[200px]"
+              value={jobDescription}
+              onChange={(e) => setJobDescription(e.target.value)}
+            />
+          </div>
+
+          <div className="space-y-4">
+            <h2 className="text-xl font-semibold">
+              How many questions do you want to generate?
+            </h2>
+            <div className="space-y-2">
+              <div className="flex items-center space-x-4">
+                <Slider
+                  min={5}
+                  max={30}
+                  step={1}
+                  value={[questionCount]}
+                  onValueChange={(value) => setQuestionCount(value[0])}
+                  className="w-full"
+                />
+                <span className="text-lg font-semibold">{questionCount}</span>
+              </div>
+              <h2 className="text-xl font-semibold">Question Type</h2>
+              <RadioGroup
+                value={questionType}
+                onValueChange={(value) =>
+                  setQuestionType(value as "mcq" | "q&a")
+                }
+              >
+                <div className="flex space-x-4">
+                  <RadioGroupItem value="mcq" id="mcq" />
+                  <Label htmlFor="mcq">MCQ</Label>
+                  <RadioGroupItem value="q&a" id="q&a" />
+                  <Label htmlFor="q&a">Q&A</Label>
+                </div>
+              </RadioGroup>
+            </div>
+          </div>
+
+          <Button
+            className="w-full h-12 text-lg"
+            onClick={handleGenerate}
+            disabled={!jobDescription || !title || isGenerating}
+          >
+            {isGenerating ? "Generating..." : "Generate Test"}
+          </Button>
+        </div>
+      ) : (
+        <div className="space-y-8">
+          <div>
+            <h1 className="text-3xl font-bold mb-4">{title}</h1>
+            <p className="text-gray-600">
+              This test is generated based on the job description and can be
+              edited. You can add, remove or edit questions, reorder them, and
+              change the answer options. Once you are happy with the test, you
+              can publish it and share the link with candidates.
+            </p>
+          </div>
+
+          <div className="space-y-6">
+            <h2 className="text-2xl font-semibold">
+              {questionType === "mcq"
+                ? "Multiple-choice questions"
+                : "Q&A questions"}
+            </h2>
+            <div className="space-y-4">
+              {generatedQuestions.map((q) => (
+                <Card key={q.id}>
+                  <CardContent className="pt-6">
+                    <div className="flex justify-between items-start gap-4 mb-4">
+                      <h3 className="font-medium">
+                        Q{q.id}: {q.text}
+                      </h3>
+                    </div>
+                    {questionType === "mcq" && q.options ? (
+                      <RadioGroup value={q.correctAnswer.toString()}>
+                        {q.options.map((option, index) => (
+                          <div
+                            key={index}
+                            className="flex items-center space-x-2"
+                          >
+                            <RadioGroupItem
+                              value={index.toString()}
+                              id={`q${q.id}-option${index}`}
+                            />
+                            <Label htmlFor={`q${q.id}-option${index}`}>
+                              {option}
+                            </Label>
+                          </div>
+                        ))}
+                      </RadioGroup>
+                    ) : (
+                      <p>
+                        <strong>Answer:</strong> {q.correctAnswer}
+                      </p>
+                    )}
+                  </CardContent>
+                </Card>
+              ))}
+            </div>
+
+            <div className="flex justify-end gap-4">
+              <Button variant="outline" onClick={handleDiscard}>
+                Discard
+              </Button>
+              <Button variant="secondary" onClick={handleModify}>
+                Modify
+              </Button>
+              <Button onClick={handleSaveTest} disabled={!title}>
+                Save Test
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
